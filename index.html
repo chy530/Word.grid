@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Word Grid</title>
+<style>
+  :root {
+    --row1: #7c3aed;   /* purple */
+    --row1-ink: #ffffff;
+    --row2: #a5b4fc;   /* lavender-blue */
+    --row2-ink: #1e1b4b;
+    --row3: #a3e635;   /* lime green */
+    --row3-ink: #1a2e05;
+    --row4: #facc15;   /* yellow */
+    --row4-ink: #422006;
+    --bg: #0f1115;
+    --panel: #191c22;
+    --panel-line: #2a2f39;
+    --muted: #8b93a1;
+    --gap: 14px;
+    --cell: 128px;
+  }
+
+  * { box-sizing: border-box; }
+
+  html { -webkit-text-size-adjust: 100%; }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg);
+    color: #e7eaf0;
+    font-family: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 40px;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 48px 24px;
+    padding-left: max(24px, env(safe-area-inset-left));
+    padding-right: max(24px, env(safe-area-inset-right));
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .titleblock { width: 100%; text-align: center; margin-bottom: -8px; }
+  h1 {
+    font-size: 13px;
+    letter-spacing: 0.28em;
+    text-transform: uppercase;
+    font-weight: 600;
+    color: var(--muted);
+    margin: 0 0 6px;
+  }
+  .subtitle { font-size: 14px; color: var(--muted); margin: 0; }
+
+  .statusbar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    margin-top: 12px;
+    flex-wrap: wrap;
+  }
+  .status {
+    font-size: 12px;
+    letter-spacing: 0.02em;
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .status::before {
+    content: "";
+    width: 7px; height: 7px; border-radius: 50%;
+    background: currentColor;
+    flex: 0 0 auto;
+  }
+  .status--loading { color: #c7cdd8; background: #1d222b; border-color: #2c3340; }
+  .status--live    { color: #a7f3d0; background: #10241c; border-color: #1f4d3a; }
+  .status--fallback{ color: #fcd7a1; background: #26200f; border-color: #5c4a1f; }
+  .status--error   { color: #f7b4b4; background: #2a1616; border-color: #5a2a2a; }
+
+  .refresh {
+    font: inherit;
+    font-size: 12px;
+    color: #d7dbe3;
+    background: #1d222b;
+    border: 1px solid #2c3340;
+    padding: 6px 14px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .refresh:hover { background: #262c37; border-color: #3a4250; }
+  .refresh:active { background: #2f3745; }
+  .refresh:disabled { opacity: 0.5; cursor: default; }
+  .refresh:focus-visible { outline: 2px solid #6366f1; outline-offset: 2px; }
+
+  /* ---- Grid ---- */
+  .grid-wrap {
+    position: relative;
+    width: calc(var(--cell) * 4 + var(--gap) * 3);
+    height: calc(var(--cell) * 4 + var(--gap) * 3);
+    flex: 0 0 auto;
+    touch-action: none;   /* container guards against scroll-hijack near tiles */
+  }
+  .grid-bg {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    grid-template-columns: repeat(4, var(--cell));
+    grid-template-rows: repeat(4, var(--cell));
+    gap: var(--gap);
+  }
+  .slot {
+    border-radius: 16px;
+    background: #14171d;
+    border: 1px dashed #262b34;
+  }
+
+  .box {
+    position: absolute;
+    width: var(--cell);
+    height: var(--cell);
+    border-radius: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 8px;
+    font-weight: 650;
+    line-height: 1.15;
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    touch-action: none;   /* critical: stop iOS panning/zooming during a drag */
+    box-shadow: 0 6px 18px rgba(0,0,0,0.35);
+    transition: left 0.22s cubic-bezier(.2,.8,.25,1),
+                top 0.22s cubic-bezier(.2,.8,.25,1),
+                background 0.22s ease, color 0.22s ease,
+                transform 0.12s ease, box-shadow 0.12s ease;
+    will-change: left, top;
+    overflow: hidden;
+  }
+  .box .label {
+    /* font-size set per-box by the auto-fit routine in JS */
+    max-width: 100%;
+    max-height: 100%;
+    line-height: 1.15;
+    /* single words stay on one line; multi-word text may wrap between words only */
+    overflow-wrap: normal;
+    word-break: keep-all;
+    hyphens: none;
+    white-space: normal;
+  }
+  .box .label.nowrap { white-space: nowrap; }   /* one word: never wrap */
+  .box:active { cursor: grabbing; }
+  .box.dragging {
+    transition: background 0.22s ease, color 0.22s ease;
+    z-index: 50;
+    transform: scale(1.05);
+    box-shadow: 0 16px 40px rgba(0,0,0,0.5);
+    cursor: grabbing;
+  }
+  .box .label.is-empty { font-size: 12px; }
+  .box .empty-tag {
+    font-size: 12px;
+    font-weight: 500;
+    opacity: 0.55;
+    letter-spacing: 0.04em;
+  }
+
+  .box.row-0 { background: var(--row1); color: var(--row1-ink); }
+  .box.row-1 { background: var(--row2); color: var(--row2-ink); }
+  .box.row-2 { background: var(--row3); color: var(--row3-ink); }
+  .box.row-3 { background: var(--row4); color: var(--row4-ink); }
+
+  /* ---- Control panel ---- */
+  .panel {
+    width: 300px;
+    max-width: 100%;
+    background: var(--panel);
+    border: 1px solid var(--panel-line);
+    border-radius: 18px;
+    padding: 22px;
+    flex: 0 0 auto;
+  }
+  .panel h2 {
+    font-size: 12px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 0 0 4px;
+    font-weight: 600;
+  }
+  .panel p.hint { font-size: 12.5px; color: var(--muted); margin: 0 0 18px; line-height: 1.5; }
+
+  .field { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .swatch {
+    width: 14px; height: 14px; border-radius: 4px; flex: 0 0 auto;
+  }
+  .field input {
+    flex: 1;
+    min-width: 0;   /* allow input to shrink inside flex row on narrow screens */
+    background: #10131a;
+    border: 1px solid #2a2f39;
+    color: #e7eaf0;
+    border-radius: 9px;
+    padding: 10px 12px;
+    font-size: 16px;   /* >=16px prevents iOS Safari from zooming on focus */
+    font-family: inherit;
+    outline: none;
+    transition: border-color 0.15s ease;
+  }
+  .field input:focus { border-color: #4f46e5; }
+
+  .legend {
+    margin-top: 20px;
+    padding-top: 18px;
+    border-top: 1px solid var(--panel-line);
+    display: grid;
+    gap: 8px;
+  }
+  .legend-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); }
+  .legend-row .swatch { width: 16px; height: 16px; border-radius: 5px; }
+
+  /* ---- Mobile / narrow screens ---- */
+  @media (max-width: 720px) {
+    body {
+      gap: 24px;
+      padding: 24px 16px 40px;
+      padding-left: max(16px, env(safe-area-inset-left));
+      padding-right: max(16px, env(safe-area-inset-right));
+    }
+    :root { --gap: 10px; }
+    /* cell = (viewport - horizontal padding - 3 gaps) / 4, clamped for very small/large phones.
+       Width/height still derive from --cell (base rule), so the grid stays perfectly square
+       and matches the pixel math the drag logic uses. */
+    .grid-wrap {
+      --cell: clamp(56px, calc((100vw - 32px - (var(--gap) * 3)) / 4), 128px);
+      margin: 0 auto;
+    }
+    .panel { width: 100%; max-width: calc(128px * 4 + 10px * 3); margin: 0 auto; }
+    .titleblock { margin-bottom: 0; }
+    .subtitle { font-size: 13px; padding: 0 4px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .box { transition: background 0.22s ease, color 0.22s ease; }
+    .box.dragging { transform: none; }
+  }
+</style>
+</head>
+<body>
+  <div class="titleblock">
+    <h1>Word Grid</h1>
+    <p class="subtitle">Today's NYT Connections words, loaded automatically. Drag any tile to rearrange — tiles slide to make room and snap into place, and color follows the row.</p>
+    <div class="statusbar">
+      <span id="status" class="status status--loading" role="status" aria-live="polite">Loading today's words…</span>
+      <button id="refreshBtn" type="button" class="refresh">Refresh</button>
+    </div>
+  </div>
+
+  <div class="grid-wrap">
+    <div class="grid-bg" id="gridBg"></div>
+    <!-- boxes injected here -->
+  </div>
+
+  <div class="panel">
+    <h2>Words</h2>
+    <p class="hint">Prefilled with today's NYT Connections words. Edit any tile's text below — leave a box empty for a blank tile.</p>
+    <div id="inputs"></div>
+
+    <div class="legend">
+      <div class="legend-row"><span class="swatch" style="background:var(--row1)"></span> Row 1 — Purple</div>
+      <div class="legend-row"><span class="swatch" style="background:var(--row2)"></span> Row 2 — Lavender-blue</div>
+      <div class="legend-row"><span class="swatch" style="background:var(--row3)"></span> Row 3 — Lime green</div>
+      <div class="legend-row"><span class="swatch" style="background:var(--row4)"></span> Row 4 — Yellow</div>
+    </div>
+  </div>
+
+<script>
+(function () {
+  const N = 4;                 // grid size
+  const COUNT = N * N;         // 16 cells
+  const gridWrap = document.querySelector('.grid-wrap');
+  const gridBg = document.getElementById('gridBg');
+  const inputsEl = document.getElementById('inputs');
+
+  const rowSwatch = ['var(--row1)', 'var(--row2)', 'var(--row3)', 'var(--row4)'];
+
+  const defaultWords = [
+    'Apple', 'Bridge', 'Cloud', 'Delta',
+    'Ember', 'Forest', 'Glass', 'Harbor',
+    'Ivory', 'Jungle', 'Kite', 'Lantern',
+    'Maple', 'Nectar', 'Orbit', 'Prism'
+  ];
+
+  // order[cellIndex] = boxId  →  which box currently occupies each grid cell (0..15)
+  let order = Array.from({ length: COUNT }, (_, i) => i);
+  // words keyed by boxId
+  let words = defaultWords.slice();
+
+  let CELL = 128, GAP = 14, STEP = CELL + GAP;
+  const boxes = {}; // boxId -> element
+
+  function readMetrics() {
+    // Read from .grid-wrap: on mobile --cell is defined there (derived from viewport),
+    // while --gap cascades down from :root. Falling back to measured size keeps us
+    // correct even if clamp()/calc() resolve to something the parse can't read directly.
+    const cs = getComputedStyle(gridWrap);
+    CELL = parseFloat(cs.getPropertyValue('--cell'));
+    GAP = parseFloat(cs.getPropertyValue('--gap'));
+    if (!CELL || Number.isNaN(CELL)) {
+      // Fallback: infer from the wrap's actual pixel width (4 cells + 3 gaps).
+      const w = gridWrap.getBoundingClientRect().width;
+      CELL = (w - GAP * (N - 1)) / N;
+    }
+    STEP = CELL + GAP;
+  }
+
+  function cellToXY(cell) {
+    const r = Math.floor(cell / N), c = cell % N;
+    return { x: c * STEP, y: r * STEP, row: r, col: c };
+  }
+
+  // Build background slots
+  function buildSlots() {
+    gridBg.innerHTML = '';
+    for (let i = 0; i < COUNT; i++) {
+      const s = document.createElement('div');
+      s.className = 'slot';
+      gridBg.appendChild(s);
+    }
+  }
+
+  // Build the boxes once
+  function buildBoxes() {
+    for (let id = 0; id < COUNT; id++) {
+      const b = document.createElement('div');
+      b.className = 'box';
+      b.dataset.id = id;
+      const label = document.createElement('span');
+      label.className = 'label';
+      b.appendChild(label);
+      b.addEventListener('pointerdown', onPointerDown);
+      gridWrap.appendChild(b);
+      boxes[id] = b;
+    }
+  }
+
+  // Place every box at its cell (based on `order`) and set its row color + text
+  function render(skipTransformForId = null) {
+    for (let cell = 0; cell < COUNT; cell++) {
+      const id = order[cell];
+      const b = boxes[id];
+      const { x, y, row } = cellToXY(cell);
+      if (id !== skipTransformForId) {
+        b.style.left = x + 'px';
+        b.style.top = y + 'px';
+      }
+      b.classList.remove('row-0', 'row-1', 'row-2', 'row-3');
+      b.classList.add('row-' + row);
+
+      const label = b.querySelector('.label');
+      const w = words[id];
+      if (w && w.trim() !== '') {
+        label.classList.remove('is-empty');
+        label.textContent = w;
+        // A single "word" (no whitespace) must never wrap; multi-word text may wrap.
+        const singleWord = !/\s/.test(w.trim());
+        label.classList.toggle('nowrap', singleWord);
+        fitLabel(b, label);
+      } else {
+        label.classList.add('is-empty');
+        label.classList.remove('nowrap');
+        label.style.fontSize = '';
+        label.innerHTML = '<span class="empty-tag">empty</span>';
+      }
+    }
+  }
+
+  // ---------- Auto-fit font sizing ----------
+  // Shrink (or grow) a label's font-size so the text fills the tile without overflowing.
+  // Single words are forced onto one line; multi-word labels may wrap between words but
+  // must still fit the tile's height. Uses a binary search on font-size for speed + stability.
+  const FIT_MAX = 30;   // largest font we'll ever use (px)
+  const FIT_MIN = 7;    // smallest legible floor (px)
+
+  function fitLabel(box, label) {
+    // Available space inside the tile, accounting for the box's padding.
+    const cs = getComputedStyle(box);
+    const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+    const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+    const availW = box.clientWidth - padX;
+    const availH = box.clientHeight - padY;
+    if (availW <= 0 || availH <= 0) return;
+
+    // Cap the ceiling for very long single words on small tiles so we don't start
+    // absurdly large and waste iterations; the search still fine-tunes from here.
+    let lo = FIT_MIN, hi = FIT_MAX, best = FIT_MIN;
+
+    // Does the text fit within the tile at a given font size?
+    // For a single word (white-space:nowrap) scrollWidth is the full unwrapped width,
+    // so the width test enforces one line. For multi-word text the label wraps within
+    // max-width:100%, and the height test catches overflow from too many lines.
+    const fits = (size) => {
+      label.style.fontSize = size + 'px';
+      return label.scrollWidth <= Math.ceil(availW) &&
+             label.scrollHeight <= Math.ceil(availH);
+    };
+
+    // Binary search for the largest size that fits (integer px, ~5 iterations).
+    for (let i = 0; i < 7 && hi - lo > 0.5; i++) {
+      const mid = (lo + hi) / 2;
+      if (fits(mid)) { best = mid; lo = mid; } else { hi = mid; }
+    }
+    label.style.fontSize = Math.floor(best) + 'px';
+  }
+
+  // Build the control inputs (one per grid position, in reading order)
+  function buildInputs() {
+    inputsEl.innerHTML = '';
+    for (let cell = 0; cell < COUNT; cell++) {
+      const id = order[cell];
+      const row = Math.floor(cell / N);
+      const field = document.createElement('div');
+      field.className = 'field';
+
+      const sw = document.createElement('span');
+      sw.className = 'swatch';
+      sw.style.background = rowSwatch[row];
+
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.value = words[id];
+      inp.placeholder = 'Cell ' + (cell + 1);
+      inp.dataset.boxId = id;
+      inp.addEventListener('input', function () {
+        words[Number(this.dataset.boxId)] = this.value;
+        render();
+      });
+
+      field.appendChild(sw);
+      field.appendChild(inp);
+      inputsEl.appendChild(field);
+    }
+  }
+
+  // ---------- Drag logic ----------
+  let drag = null;
+
+  function onPointerDown(e) {
+    if (e.button !== undefined && e.button !== 0) return;
+    if (drag) return;   // a drag is already in progress (e.g. second finger) — ignore
+    readMetrics();
+    const id = Number(e.currentTarget.dataset.id);
+    const b = boxes[id];
+    const wrapRect = gridWrap.getBoundingClientRect();
+    const fromCell = order.indexOf(id);
+    const { x, y } = cellToXY(fromCell);
+
+    drag = {
+      id,
+      el: b,
+      // pointer offset within the box
+      offsetX: e.clientX - (wrapRect.left + x),
+      offsetY: e.clientY - (wrapRect.top + y),
+      wrapRect,
+      fromCell,
+      lastTarget: fromCell
+    };
+
+    b.classList.add('dragging');
+    b.setPointerCapture(e.pointerId);
+    b.addEventListener('pointermove', onPointerMove);
+    b.addEventListener('pointerup', onPointerUp);
+    b.addEventListener('pointercancel', onPointerUp);
+    e.preventDefault();
+  }
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  function onPointerMove(e) {
+    if (!drag) return;
+    const wrapRect = drag.wrapRect;
+    // free position of the dragged box (follows cursor)
+    let px = e.clientX - wrapRect.left - drag.offsetX;
+    let py = e.clientY - wrapRect.top - drag.offsetY;
+
+    const maxPos = STEP * (N - 1);
+    const cx = clamp(px, 0, maxPos);
+    const cy = clamp(py, 0, maxPos);
+    drag.el.style.left = px + 'px';
+    drag.el.style.top = py + 'px';
+
+    // Which cell is the box's center hovering over?
+    const centerX = clamp(px + CELL / 2, 0, STEP * N - 1);
+    const centerY = clamp(py + CELL / 2, 0, STEP * N - 1);
+    const col = clamp(Math.floor(centerX / STEP), 0, N - 1);
+    const row = clamp(Math.floor(centerY / STEP), 0, N - 1);
+    const targetCell = row * N + col;
+
+    if (targetCell !== drag.lastTarget) {
+      moveInOrder(drag.id, targetCell);
+      drag.lastTarget = targetCell;
+      render(drag.id);      // reflow other boxes, leave dragged one under cursor
+      syncInputs();
+    }
+  }
+
+  // Reorder `order` so that boxId lands at targetCell, others shift to fill the gap
+  function moveInOrder(boxId, targetCell) {
+    const cur = order.indexOf(boxId);
+    if (cur === targetCell) return;
+    order.splice(cur, 1);
+    order.splice(targetCell, 0, boxId);
+  }
+
+  function onPointerUp(e) {
+    if (!drag) return;
+    const b = drag.el;
+    b.classList.remove('dragging');
+    b.removeEventListener('pointermove', onPointerMove);
+    b.removeEventListener('pointerup', onPointerUp);
+    b.removeEventListener('pointercancel', onPointerUp);
+    try { b.releasePointerCapture(e.pointerId); } catch (err) {}
+    drag = null;
+    render();     // snap dragged box into its cell
+    syncInputs();
+  }
+
+  // Keep the input list order + swatches + values consistent with grid order
+  function syncInputs() {
+    const fields = inputsEl.children;
+    for (let cell = 0; cell < COUNT; cell++) {
+      const id = order[cell];
+      const row = Math.floor(cell / N);
+      const field = fields[cell];
+      const sw = field.querySelector('.swatch');
+      const inp = field.querySelector('input');
+      sw.style.background = rowSwatch[row];
+      if (document.activeElement !== inp) {
+        inp.value = words[id];
+        inp.dataset.boxId = id;
+      } else {
+        inp.dataset.boxId = id;
+      }
+    }
+  }
+
+  function init() {
+    readMetrics();
+    buildSlots();
+    buildBoxes();
+    buildInputs();
+    render();
+  }
+
+  function relayout() {
+    readMetrics();
+    render();      // render already re-fits each label to the new tile size
+  }
+
+  window.addEventListener('resize', relayout);
+  window.addEventListener('orientationchange', function () {
+    // iOS reports stale dimensions during the rotation; re-measure after it settles.
+    relayout();
+    setTimeout(relayout, 250);
+  });
+
+  // ---------- NYT Connections loader ----------
+  const statusEl = document.getElementById('status');
+  const refreshBtn = document.getElementById('refreshBtn');
+
+  function setStatus(text, kind) {
+    statusEl.textContent = text;
+    statusEl.className = 'status status--' + kind;
+  }
+
+  // Build a YYYY-MM-DD string for a given US-Eastern day offset. NYT Connections
+  // refreshes at midnight; the answers dataset is keyed by that same calendar date.
+  function etDateString(offsetDays) {
+    const now = new Date();
+    // Shift "now" into America/New_York wall-clock, then take the calendar date there.
+    const et = new Date(now.toLocaleString('en-US', { timeZone: 'America/New_York' }));
+    et.setDate(et.getDate() + (offsetDays || 0));
+    const y = et.getFullYear();
+    const m = String(et.getMonth() + 1).padStart(2, '0');
+    const d = String(et.getDate()).padStart(2, '0');
+    return y + '-' + m + '-' + d;
+  }
+
+  // Data source: a community-maintained JSON of every day's Connections answers,
+  // updated daily. It lives on GitHub, whose raw/CDN hosts send permissive CORS
+  // headers (access-control-allow-origin: *) — so a static page can read it
+  // directly, no proxy required. We list a few equivalent mirrors for resilience;
+  // jsDelivr is a fast CDN in front of the same repo, with raw.githubusercontent
+  // as the origin fallback. A cache-buster keeps us from getting a stale copy.
+  const DATA_SOURCES = [
+    'https://cdn.jsdelivr.net/gh/Eyefyre/NYT-Connections-Answers@main/connections.json',
+    'https://raw.githubusercontent.com/Eyefyre/NYT-Connections-Answers/main/connections.json',
+    'https://cdn.statically.io/gh/Eyefyre/NYT-Connections-Answers/main/connections.json'
+  ];
+
+  // Parse the answers dataset into today's 16 words.
+  // Schema: [ { id, date:"YYYY-MM-DD", answers:[ { level, group, members:[4] } x4 ] } ].
+  // The four category groups are flattened in order into the 16 grid cells; the user
+  // can rearrange freely afterward. Falls back to the newest entry if the wanted
+  // date isn't present yet (e.g. the dataset hasn't updated for today).
+  function parseAnswers(data, wantDate) {
+    if (!Array.isArray(data) || data.length === 0) return null;
+    let entry = null;
+    for (let i = 0; i < data.length; i++) {
+      if (data[i] && data[i].date === wantDate) { entry = data[i]; break; }
+    }
+    if (!entry) entry = data[data.length - 1];   // newest available
+    if (!entry || !Array.isArray(entry.answers)) return null;
+
+    const out = [];
+    for (const group of entry.answers) {
+      if (!group || !Array.isArray(group.members)) continue;
+      for (const m of group.members) {
+        const w = (m == null ? '' : String(m)).trim();
+        if (w) out.push(w);
+      }
+    }
+    if (out.length !== COUNT) return null;
+    return { words: out, date: entry.date };
+  }
+
+  async function tryFetchJson(url, timeoutMs) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs || 12000);
+    try {
+      // No custom headers: this keeps it a CORS "simple request" that never triggers
+      // a preflight, which is what lets a static page read these CDN hosts directly.
+      const res = await fetch(url, { signal: ctrl.signal });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return await res.json();
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
+  // Fetch the dataset from the first mirror that responds, then pick today's entry
+  // (US-Eastern), falling back within the data to the newest available day.
+  async function fetchTodaysWords() {
+    const wantDate = etDateString(0);
+    const bust = 'cb=' + Date.now();
+    for (const base of DATA_SOURCES) {
+      const url = base + (base.indexOf('?') === -1 ? '?' : '&') + bust;
+      try {
+        const data = await tryFetchJson(url, 12000);
+        const parsed = parseAnswers(data, wantDate);
+        if (parsed) return parsed;
+      } catch (e) { /* try next mirror */ }
+    }
+    return null;
+  }
+
+  let loading = false;
+  async function loadConnections() {
+    if (loading) return;
+    loading = true;
+    refreshBtn.disabled = true;
+    setStatus('Loading today\u2019s words\u2026', 'loading');
+    try {
+      const result = await fetchTodaysWords();
+      if (result) {
+        // Reset positions to reading order and drop in the fetched words.
+        order = Array.from({ length: COUNT }, (_, i) => i);
+        words = result.words.slice();
+        render();
+        buildInputs();
+        const today = etDateString(0);
+        const nice = new Date(result.date + 'T00:00:00')
+          .toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
+        // If the dataset didn't have today yet, say which day we actually loaded.
+        const label = (result.date === today)
+          ? 'NYT Connections \u2014 ' + nice
+          : 'Latest available \u2014 ' + nice;
+        setStatus(label, 'live');
+      } else {
+        setStatus('Couldn\u2019t load today\u2019s words \u2014 showing samples. Tap Refresh to retry.', 'fallback');
+      }
+    } catch (e) {
+      setStatus('Something went wrong loading words \u2014 showing samples.', 'error');
+    } finally {
+      loading = false;
+      refreshBtn.disabled = false;
+    }
+  }
+
+  refreshBtn.addEventListener('click', loadConnections);
+
+  init();
+  // One deferred pass so clamp()/calc() and web fonts have resolved before first measure.
+  requestAnimationFrame(relayout);
+  // Then auto-load today's Connections words (falls back to samples on failure).
+  loadConnections();
+})();
+</script>
+</body>
+</html>
