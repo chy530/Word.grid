@@ -389,7 +389,11 @@
   // Shrink (or grow) a label's font-size so the text fills the tile without overflowing.
   // Single words are forced onto one line; multi-word labels may wrap between words but
   // must still fit the tile's height. Uses a binary search on font-size for speed + stability.
-  const FIT_MAX = 30;   // largest font we'll ever use (px)
+  // FIT_MAX caps growth so short words (e.g. 5 letters) don't balloon to fill a
+  // large tile and dwarf slightly longer neighbors — it keeps sizes visually even
+  // across the grid. Longer words still shrink below this to fit; this only bounds
+  // the top end. FIT_MIN is the smallest legible floor.
+  const FIT_MAX = 22;   // largest font we'll ever use (px)
   const FIT_MIN = 7;    // smallest legible floor (px)
 
   function fitLabel(box, label) {
@@ -608,11 +612,23 @@
     'https://cdn.statically.io/gh/Eyefyre/NYT-Connections-Answers/main/connections.json'
   ];
 
+  // Fisher-Yates in-place shuffle. Used to scramble the fetched words, which the
+  // source lists grouped by their four answer categories — shuffling makes the
+  // initial grid look like a real puzzle board rather than pre-solved.
+  function shuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+    }
+    return arr;
+  }
+
   // Parse the answers dataset into today's 16 words.
   // Schema: [ { id, date:"YYYY-MM-DD", answers:[ { level, group, members:[4] } x4 ] } ].
-  // The four category groups are flattened in order into the 16 grid cells; the user
-  // can rearrange freely afterward. Falls back to the newest entry if the wanted
-  // date isn't present yet (e.g. the dataset hasn't updated for today).
+  // The four category groups are flattened, then shuffled into the 16 grid cells so
+  // the initial layout isn't pre-grouped by answer; the user can rearrange freely
+  // afterward. Falls back to the newest entry if the wanted date isn't present yet
+  // (e.g. the dataset hasn't updated for today).
   function parseAnswers(data, wantDate) {
     if (!Array.isArray(data) || data.length === 0) return null;
     let entry = null;
@@ -631,7 +647,7 @@
       }
     }
     if (out.length !== COUNT) return null;
-    return { words: out, date: entry.date };
+    return { words: shuffle(out), date: entry.date };
   }
 
   async function tryFetchJson(url, timeoutMs) {
