@@ -389,12 +389,15 @@
   // Shrink (or grow) a label's font-size so the text fills the tile without overflowing.
   // Single words are forced onto one line; multi-word labels may wrap between words but
   // must still fit the tile's height. Uses a binary search on font-size for speed + stability.
-  // FIT_MAX caps growth so short words (e.g. 5 letters) don't balloon to fill a
-  // large tile and dwarf slightly longer neighbors — it keeps sizes visually even
-  // across the grid. Longer words still shrink below this to fit; this only bounds
-  // the top end. FIT_MIN is the smallest legible floor.
-  const FIT_MAX = 22;   // largest font we'll ever use (px)
-  const FIT_MIN = 7;    // smallest legible floor (px)
+  // Auto-fit sizes each label to a fixed FRACTION of its tile rather than "as big as
+  // will fit." Tiles are 128px on desktop but shrink on mobile (clamp in CSS), so a
+  // fill-the-tile approach made words occupy a larger share of the smaller mobile
+  // tiles and look chunkier there. Capping the font at a fraction of tile size keeps
+  // the font-to-tile ratio identical across platforms, standardizing the appearance.
+  const REF_TILE = 128;          // desktop tile size (px) — the calibration baseline
+  const FIT_MAX = 22;            // max font on a full-size (128px) tile
+  const FIT_MIN = 7;             // smallest legible floor (px)
+  const FIT_RATIO = FIT_MAX / REF_TILE;   // ~0.172 — same proportion on every tile
 
   function fitLabel(box, label) {
     // Available space inside the tile, accounting for the box's padding.
@@ -405,9 +408,12 @@
     const availH = box.clientHeight - padY;
     if (availW <= 0 || availH <= 0) return;
 
-    // Cap the ceiling for very long single words on small tiles so we don't start
-    // absurdly large and waste iterations; the search still fine-tunes from here.
-    let lo = FIT_MIN, hi = FIT_MAX, best = FIT_MIN;
+    // Scale the ceiling to THIS tile's size so short words take up the same fraction
+    // of the tile on mobile and desktop. Never exceed FIT_MAX (the desktop cap).
+    const tile = box.clientWidth || REF_TILE;
+    const capForTile = Math.min(FIT_MAX, tile * FIT_RATIO);
+
+    let lo = FIT_MIN, hi = Math.max(FIT_MIN, capForTile), best = FIT_MIN;
 
     // Does the text fit within the tile at a given font size?
     // For a single word (white-space:nowrap) scrollWidth is the full unwrapped width,
@@ -600,21 +606,42 @@
     return y + '-' + m + '-' + d;
   }
 
-  // Data source: a community-maintained JSON of every day's Connections answers,
-  // updated daily. It lives on GitHub, whose raw/CDN hosts send permissive CORS
-  // headers (access-control-allow-origin: *) — so a static page can read it
-  // directly, no proxy required. We list a few equivalent mirrors for resilience;
-  // jsDelivr is a fast CDN in front of the same repo, with raw.githubusercontent
-  // as the origin fallback. A cache-buster keeps us from getting a stale copy.
-  const DATA_SOURCES = [
-    'https://cdn.jsdelivr.net/gh/Eyefyre/NYT-Connections-Answers@main/connections.json',
+  // ---- Where the words come from (optimized for freshness) ----
+  //
+  // Primary: NYT's OWN endpoint, /svc/connections/v2/{today}.json, which updates at
+  // midnight ET with zero lag. NYT doesn't send CORS headers, so a static page can't
+  // read it directly — we route it through public CORS proxies. We try today first;
+  // whichever proxy answers first with a valid payload wins.
+  //
+  // Fallback: a community JSON dataset on GitHub (CORS-enabled, read directly). It's
+  // very reliable but often updates a few hours behind NYT, so it's only used if every
+  // proxy to the NYT endpoint fails. If the fallback itself only has yesterday's puzzle,
+  // we surface it labeled "Latest available" rather than showing nothing.
+  //
+  // Last resort: built-in sample words, with a Refresh button to retry.
+  const NYT_BASE = 'https://www.nytimes.com/svc/connections/v2/';   // + {date}.json
+
+  // Public CORS proxies known to work in 2026. Each wraps a target URL. The NYT path is
+  // now primary, so we race several in parallel and take the first valid response.
+  const PROXY_WRAPPERS = [
+    (u) => 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(u),
+    (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
+    (u) => 'https://corsproxy.io/?url=' + encodeURIComponent(u),
+    (u) => 'https://thingproxy.freeboard.io/fetch/' + u
+  ];
+
+  // GitHub dataset mirrors (fallback path). These have CORS headers, read directly.
+  const DATASET_MIRRORS = [
     'https://raw.githubusercontent.com/Eyefyre/NYT-Connections-Answers/main/connections.json',
+    'https://cdn.jsdelivr.net/gh/Eyefyre/NYT-Connections-Answers@main/connections.json',
     'https://cdn.statically.io/gh/Eyefyre/NYT-Connections-Answers/main/connections.json'
   ];
 
-  // Fisher-Yates in-place shuffle. Used to scramble the fetched words, which the
-  // source lists grouped by their four answer categories — shuffling makes the
-  // initial grid look like a real puzzle board rather than pre-solved.
+  const FETCH_TIMEOUT = 6000;   // per-request cap (ms) — fail fast, don't hang the UI
+
+  // Fisher-Yates in-place shuffle. Sources return the 16 words grouped by their four
+  // answer categories; shuffling makes the initial grid look like a real puzzle board
+  // rather than pre-solved. The user can rearrange freely afterward.
   function shuffle(arr) {
     for (let i = arr.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -623,19 +650,18 @@
     return arr;
   }
 
-  // Parse the answers dataset into today's 16 words.
+  // --- Parser for the GitHub dataset (array of daily entries) ---
   // Schema: [ { id, date:"YYYY-MM-DD", answers:[ { level, group, members:[4] } x4 ] } ].
-  // The four category groups are flattened, then shuffled into the 16 grid cells so
-  // the initial layout isn't pre-grouped by answer; the user can rearrange freely
-  // afterward. Falls back to the newest entry if the wanted date isn't present yet
-  // (e.g. the dataset hasn't updated for today).
-  function parseAnswers(data, wantDate) {
+  // (V2 has no colour data, so the dataset stores level:-1 — irrelevant to us here.)
+  // Returns { words, date, isToday } for the wanted date, else the newest entry.
+  function parseDataset(data, wantDate) {
     if (!Array.isArray(data) || data.length === 0) return null;
     let entry = null;
-    for (let i = 0; i < data.length; i++) {
+    for (let i = data.length - 1; i >= 0; i--) {   // scan from newest end
       if (data[i] && data[i].date === wantDate) { entry = data[i]; break; }
     }
-    if (!entry) entry = data[data.length - 1];   // newest available
+    const isToday = !!entry;
+    if (!entry) entry = data[data.length - 1];     // newest available
     if (!entry || !Array.isArray(entry.answers)) return null;
 
     const out = [];
@@ -647,37 +673,117 @@
       }
     }
     if (out.length !== COUNT) return null;
-    return { words: shuffle(out), date: entry.date };
+    return { words: shuffle(out), date: entry.date, isToday };
   }
 
-  async function tryFetchJson(url, timeoutMs) {
+  // --- Parser for NYT's V2 payload (primary path) ---
+  // Schema: { print_date:"YYYY-MM-DD", categories:[ { cards:[ { content } x4 ] } x4 ] }.
+  // wantDate lets us confirm the proxy actually returned TODAY's puzzle (some proxies
+  // cache); isToday drives the status label.
+  function parseNYT(data, wantDate) {
+    if (!data || !Array.isArray(data.categories)) return null;
+    const out = [];
+    for (const cat of data.categories) {
+      if (!cat || !Array.isArray(cat.cards)) continue;
+      for (const card of cat.cards) {
+        const w = (card && card.content != null ? String(card.content) : '').trim();
+        if (w) out.push(w);
+      }
+    }
+    if (out.length !== COUNT) return null;
+    const date = (data.print_date && String(data.print_date)) || wantDate || etDateString(0);
+    return { words: shuffle(out), date, isToday: wantDate ? date === wantDate : true };
+  }
+
+  async function tryFetchText(url, timeoutMs) {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), timeoutMs || 12000);
+    const t = setTimeout(() => ctrl.abort(), timeoutMs || FETCH_TIMEOUT);
     try {
-      // No custom headers: this keeps it a CORS "simple request" that never triggers
-      // a preflight, which is what lets a static page read these CDN hosts directly.
-      const res = await fetch(url, { signal: ctrl.signal });
+      // No custom headers, so this stays a CORS "simple request" (no preflight).
+      const res = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
-      return await res.json();
+      return await res.text();
     } finally {
       clearTimeout(t);
     }
   }
 
-  // Fetch the dataset from the first mirror that responds, then pick today's entry
-  // (US-Eastern), falling back within the data to the newest available day.
+  function parseJsonLoose(text) {
+    try { return JSON.parse(text); }
+    catch (e) {
+      // A proxy may wrap or pad the body; extract the widest JSON span.
+      const s1 = text.indexOf('{'), e1 = text.lastIndexOf('}');
+      const s2 = text.indexOf('['), e2 = text.lastIndexOf(']');
+      const useArr = (s2 !== -1 && (s1 === -1 || s2 < s1));
+      const s = useArr ? s2 : s1, en = useArr ? e2 : e1;
+      if (s !== -1 && en > s) return JSON.parse(text.slice(s, en + 1));
+      throw e;
+    }
+  }
+
+  // Primary: NYT endpoint for TODAY, raced across all proxies in parallel. Resolves
+  // with the first proxy that returns today's valid puzzle. If a proxy returns a valid
+  // payload that isn't today's (stale cache), we keep it only as a backup. Resolves
+  // null if every proxy fails to parse.
+  function fetchFromNYT(wantDate) {
+    const target = NYT_BASE + wantDate + '.json';
+    return new Promise((resolve) => {
+      let pending = PROXY_WRAPPERS.length;
+      let staleBackup = null;
+      PROXY_WRAPPERS.forEach((wrap) => {
+        tryFetchText(wrap(target), FETCH_TIMEOUT)
+          .then((text) => {
+            const parsed = parseNYT(parseJsonLoose(text), wantDate);
+            if (parsed && parsed.isToday) resolve(parsed);       // fresh — done
+            else if (parsed && !staleBackup) staleBackup = parsed;
+          })
+          .catch(() => { /* proxy failed */ })
+          .finally(() => {
+            pending -= 1;
+            if (pending === 0) resolve(staleBackup);
+          });
+      });
+    });
+  }
+
+  // Fallback: race the CORS-enabled GitHub mirrors. Resolve as soon as ANY mirror has
+  // today's puzzle; otherwise keep the newest entry seen as a labeled backup.
+  function fetchFromDatasetRace(wantDate) {
+    return new Promise((resolve) => {
+      let pending = DATASET_MIRRORS.length;
+      let newestFallback = null;
+      DATASET_MIRRORS.forEach((url) => {
+        tryFetchText(url, FETCH_TIMEOUT)
+          .then((text) => {
+            const parsed = parseDataset(parseJsonLoose(text), wantDate);
+            if (parsed && parsed.isToday) resolve(parsed);
+            else if (parsed && !newestFallback) newestFallback = parsed;
+          })
+          .catch(() => { /* mirror failed */ })
+          .finally(() => {
+            pending -= 1;
+            if (pending === 0) resolve(newestFallback);
+          });
+      });
+    });
+  }
+
+  // Freshness-first: try NYT's own endpoint for today (via proxies). If that yields a
+  // fresh result, use it. Otherwise fall back to the GitHub dataset. Between a stale
+  // NYT result and a fresh dataset result, prefer whichever actually has today's puzzle.
   async function fetchTodaysWords() {
     const wantDate = etDateString(0);
-    const bust = 'cb=' + Date.now();
-    for (const base of DATA_SOURCES) {
-      const url = base + (base.indexOf('?') === -1 ? '?' : '&') + bust;
-      try {
-        const data = await tryFetchJson(url, 12000);
-        const parsed = parseAnswers(data, wantDate);
-        if (parsed) return parsed;
-      } catch (e) { /* try next mirror */ }
-    }
-    return null;
+
+    // 1) Primary: fresh NYT for today.
+    const nyt = await fetchFromNYT(wantDate);
+    if (nyt && nyt.isToday) return nyt;
+
+    // 2) Fallback: GitHub dataset (reliable, sometimes a day behind).
+    const dataset = await fetchFromDatasetRace(wantDate);
+    if (dataset && dataset.isToday) return dataset;
+
+    // 3) Neither had today's puzzle — return the best stale result we saw, if any.
+    return dataset || nyt || null;
   }
 
   let loading = false;
@@ -694,11 +800,10 @@
         words = result.words.slice();
         render();
         buildInputs();
-        const today = etDateString(0);
         const nice = new Date(result.date + 'T00:00:00')
           .toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
-        // If the dataset didn't have today yet, say which day we actually loaded.
-        const label = (result.date === today)
+        // If we only found an older entry (dataset not yet updated), say so.
+        const label = result.isToday
           ? 'NYT Connections \u2014 ' + nice
           : 'Latest available \u2014 ' + nice;
         setStatus(label, 'live');
