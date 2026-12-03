@@ -621,13 +621,19 @@
   // Last resort: built-in sample words, with a Refresh button to retry.
   const NYT_BASE = 'https://www.nytimes.com/svc/connections/v2/';   // + {date}.json
 
-  // Public CORS proxies known to work in 2026. Each wraps a target URL. The NYT path is
-  // now primary, so we race several in parallel and take the first valid response.
+  // Public CORS proxies, ordered by how reliably they work for keyless browser GETs in
+  // 2026 (independent proxy surveys mid-2026 found the first two the most dependable;
+  // corsproxy.io now 403s unregistered origins and thingproxy is effectively dead, so
+  // they're gone). The NYT path is primary, so we race all of these in parallel and take
+  // the first that returns today's valid puzzle.
+  //   - cors.eu.org: free, anonymous, returns Access-Control-Allow-Origin: * (survey winner)
+  //   - proxy.cors.dev: keyless free GET up to 6 MiB, 30s deadline
+  //   - codetabs / allorigins: cheap extra tries; may be rate-limited but cost nothing
   const PROXY_WRAPPERS = [
+    (u) => 'https://cors.eu.org/' + u,
+    (u) => 'https://proxy.cors.dev/' + u,
     (u) => 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(u),
-    (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
-    (u) => 'https://corsproxy.io/?url=' + encodeURIComponent(u),
-    (u) => 'https://thingproxy.freeboard.io/fetch/' + u
+    (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u)
   ];
 
   // GitHub dataset mirrors (fallback path). These have CORS headers, read directly.
@@ -726,7 +732,8 @@
   // payload that isn't today's (stale cache), we keep it only as a backup. Resolves
   // null if every proxy fails to parse.
   function fetchFromNYT(wantDate) {
-    const target = NYT_BASE + wantDate + '.json';
+    // Cache-buster so a proxy/CDN can't hand back a stale copy from an earlier day.
+    const target = NYT_BASE + wantDate + '.json?cb=' + Date.now();
     return new Promise((resolve) => {
       let pending = PROXY_WRAPPERS.length;
       let staleBackup = null;
